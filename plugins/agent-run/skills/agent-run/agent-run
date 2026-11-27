@@ -1,0 +1,102 @@
+#!/bin/sh
+# agent-run: runs a long command in its own tmux session, so a person can watch it live (read-only)
+# while an agent reads its log and waits for it to end. See https://github.com/andreamancuso/agent-run.
+set -eu
+# Settings: exported variables first, then the config file (plain sh, VAR=value lines), then defaults.
+conf="${AGENT_RUN_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-run/config}"
+env_dir="${AGENT_RUN_DIR:-}"; env_host="${AGENT_RUN_HOST:-}"; env_web="${AGENT_RUN_WEB_URL:-}"
+if [ -f "$conf" ]; then . "$conf"; fi
+runs="${env_dir:-${AGENT_RUN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-run}}"
+host="${env_host:-${AGENT_RUN_HOST:-$(whoami)@$(hostname -f 2>/dev/null || hostname)}}"
+# Where a read-only web view (e.g. ttyd running "agent-run watch") is served, if there is one.
+web="${env_web:-${AGENT_RUN_WEB_URL:-}}"; web="${web%/}"
+usage() {
+  cat <<USAGE
+agent-run start <name> <command...>   run the command in tmux session <name>; prints how to watch it
+agent-run wait  <name> [minutes]      wait for it to end (default 60 minutes); exits with its exit code
+agent-run status [<name>]             running or finished, with exit code, for one run or all
+agent-run tail  <name> [lines]        the end of its log, terminal escapes removed
+agent-run stop  <name>                end the run and close its session
+agent-run watch [<name>]              a read-only view of one run, or the list of runs (what the web page shows)
+Logs, scripts and exit codes are in $runs.
+Settings (environment, or VAR=value lines in $conf):
+  AGENT_RUN_DIR      where runs are kept (default \${XDG_STATE_HOME:-~/.local/state}/agent-run)
+  AGENT_RUN_HOST     user@host printed in the ssh watch command (default: this user at \$(hostname -f))
+  AGENT_RUN_WEB_URL  base URL of a read-only web view, if you serve one (see the README)
+USAGE
+}
+valid() { case "$1" in ""|*[!A-Za-z0-9._-]*) echo "agent-run: a name is letters, digits, dot, dash and underscore" >&2; exit 2;; esac; }
+# An exit file is empty while its run has not ended.
+ended() { [ -s "$runs/$1.exit" ]; }
+need() { command -v "$1" >/dev/null 2>&1 || { echo "agent-run: needs $1, which is not installed" >&2; exit 2; }; }
+cmd="${1:-}"; [ $# -gt 0 ] && shift || true
+case "$cmd" in
+  start)
+    [ $# -ge 2 ] || { usage >&2; exit 2; }
+    name="$1"; shift; valid "$name"; need tmux
+    mkdir -p "$runs"
+    if tmux has-session -t "=$name" 2>/dev/null; then
+      if ended "$name"; then tmux kill-session -t "=$name"
+      else echo "agent-run: $name is still running; stop it first" >&2; exit 1; fi
+    fi
+    : > "$runs/$name.log"; : > "$runs/$name.exit"
+    printf "#!/bin/sh\n# started %s\n%s\n" "$(date -Is)" "$*" > "$runs/$name.sh"
+    chmod +x "$runs/$name.sh"
+    # The pane stays open after the command ends, so its last screen can still be read.
+    tmux new-session -d -s "$name" -x 220 -y 50 \
+      "sleep 0.3; sh \"$runs/$name.sh\"; code=\$?; echo; echo \"== agent-run $name ended with exit code \$code at \$(date -Is)\"; echo \$code > \"$runs/$name.exit\"; exec sleep 86400"
+    # Viewers never resize a run: its output wraps the same however it is watched.
+    tmux set-option -w -t "=$name:" window-size manual
+    tmux resize-window -t "=$name:" -x 220 -y 50
+    tmux pipe-pane -t "=$name:" -o "cat >> \"$runs/$name.log\""
+    echo "started $name"
+    echo "watch:  ssh -t $host tmux attach -r -t $name    (detach: Ctrl-b d)"
+    [ -z "$web" ] || echo "web:    $web/?arg=$name    (read-only)"
+    echo "log:    $runs/$name.log";;
+  wait)
+    [ $# -ge 1 ] || { usage >&2; exit 2; }
+    name="$1"; valid "$name"; minutes="${2:-60}"
+    deadline=$(( $(date +%s) + minutes * 60 ))
+    until ended "$name"; do
+      tmux has-session -t "=$name" 2>/dev/null || { echo "agent-run: $name has no session and no exit code" >&2; exit 3; }
+      [ "$(date +%s)" -lt "$deadline" ] || { echo "agent-run: $name still running after $minutes minutes" >&2; exit 124; }
+      sleep 10
+    done
+    code="$(cat "$runs/$name.exit")"; echo "$name ended with exit code $code"
+    case "$code" in *[!0-9]*) exit 1;; *) exit "$code";; esac;;
+  status)
+    names="${1:-}"
+    [ -n "$names" ] || names="$(ls "$runs" 2>/dev/null | sed -n "s/\.sh$//p")"
+    for name in $names; do
+      if ended "$name"; then state="finished, exit $(cat "$runs/$name.exit")"
+      elif tmux has-session -t "=$name" 2>/dev/null; then state="running"
+      else state="gone without an exit code"; fi
+      echo "$name: $state"
+    done;;
+  tail)
+    [ $# -ge 1 ] || { usage >&2; exit 2; }
+    name="$1"; valid "$name"
+    sed "s/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r//g" "$runs/$name.log" | tail -n "${2:-40}";;
+  stop)
+    [ $# -ge 1 ] || { usage >&2; exit 2; }
+    name="$1"; valid "$name"
+    tmux kill-session -t "=$name" 2>/dev/null || true
+    ended "$name" || echo stopped > "$runs/$name.exit"
+    echo "stopped $name";;
+  watch)
+    # What the browser page runs (agent-run-web.service): a read-only view of one run, or the list of runs.
+    if [ $# -eq 0 ]; then
+      need watch
+      hint=""; [ -z "$web" ] || hint="echo; echo 'Open $web/?arg=<name> to watch one run.'"
+      # watch redraws only what changed, so the page does not flicker.
+      exec watch -t -n 5 "echo \"agent-run on \$(hostname)    \$(date +%H:%M:%S)\"; echo; \"$0\" status; $hint"
+    fi
+    name="$1"; valid "$name"
+    if ! tmux has-session -t "=$name" 2>/dev/null; then
+      echo "agent-run: no session $name"; echo; "$0" status; sleep 60; exit 1
+    fi
+    # ignore-size: a viewer never resizes the run for anyone else.
+    exec tmux attach-session -f read-only,ignore-size -t "=$name";;
+  ""|-h|--help|help) usage;;
+  *) usage >&2; exit 2;;
+esac

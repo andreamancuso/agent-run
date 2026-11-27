@@ -1,0 +1,20 @@
+# A read-only browser view of agent-run, served by ttyd (https://github.com/tsl0922/ttyd).
+# Copy to ~/.config/systemd/user/, adjust the interface and the script path, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now agent-run-web
+#   loginctl enable-linger "$USER"     # so it starts at boot, without a login
+# The page has no password. Bind it to a private interface (a VPN such as Tailscale, NetBird or WireGuard), never a
+# public one, and set AGENT_RUN_WEB_URL so agent-run prints links to it.
+[Unit]
+Description=agent-run: read-only browser view of long runs
+After=network-online.target
+
+[Service]
+# -R: the page sends no input. -i: the only interface it listens on (tailscale0, wt0, wg0, lo ...).
+# -a: ?arg=<name> picks the run, as a plain argument.
+ExecStart=/usr/bin/ttyd -R -i tailscale0 -p 7682 -a -t titleFixed=agent-run /path/to/agent-run watch
+# The VPN interface may come up after this service at boot.
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

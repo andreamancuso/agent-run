@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "agent-run",
+  "description": "Run long commands in a tmux session that people can watch read-only while Claude waits for them.",
+  "owner": {
+    "name": "Andrea Mancuso"
+  },
+  "plugins": [
+    {
+      "name": "agent-run",
+      "description": "Run long commands (builds, test suites, training, deploys) in their own tmux session: a person watches live and read-only over ssh or a browser, while Claude waits in the background and reads the log.",
+      "source": "./plugins/agent-run",
+      "category": "development",
+      "homepage": "https://github.com/andreamancuso/agent-run"
+    }
+  ]
+}

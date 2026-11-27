@@ -1,0 +1,12 @@
+{
+  "name": "agent-run",
+  "description": "Run long commands (builds, test suites, training, deploys) in their own tmux session: a person watches live and read-only over ssh or a browser, while Claude waits in the background and reads the log.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Andrea Mancuso"
+  },
+  "homepage": "https://github.com/andreamancuso/agent-run",
+  "repository": "https://github.com/andreamancuso/agent-run",
+  "license": "MIT",
+  "keywords": ["tmux", "long-running", "background", "logs", "watch"]
+}
